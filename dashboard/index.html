@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-t="appName">Amazon Spending</title>
+  <link rel="icon" href="../icons/48.png">
+  <link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="wrap top">
+    <strong data-t="appName"></strong>
+    <div class="when" role="status"><span id="when"></span><progress id="progress" data-t-label="progressLabel" hidden></progress></div>
+    <div class="actions">
+      <details class="menu" id="menu-csv">
+        <summary class="btn" data-t="exportCsv"></summary>
+        <div class="panel">
+          <button id="csv-lines" type="button" data-t="csvLines"></button>
+          <button id="csv-years" type="button" data-t="csvYears"></button>
+        </div>
+      </details>
+      <details class="menu">
+        <summary class="btn" data-t="more"></summary>
+        <div class="panel">
+          <button id="rescan" type="button" data-t="rescan"></button>
+          <button id="wipe" type="button" class="danger" data-t="wipe"></button>
+        </div>
+      </details>
+      <button class="btn main swap" id="act" type="button"><span data-is="update" data-t="update"></span><span data-is="resume" data-t="resume"></span><span data-is="stop" data-t="pause"></span></button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <p class="alarm" id="alarm" role="alert" hidden></p>
+
+    <section class="empty" id="empty" hidden>
+      <h1 id="empty-title"></h1>
+      <p id="empty-text"></p>
+      <button class="btn main" id="begin" type="button"></button>
+      <p class="quiet" data-t="privacyNote"></p>
+    </section>
+
+    <div id="content" hidden>
+      <section class="lead">
+        <div class="keep"><div class="ghost big" id="ghost" aria-hidden="true"></div><h1 id="lead" aria-live="polite"></h1></div>
+        <div class="sub">
+          <span class="keep"><span class="ghost" id="ghost-sub" aria-hidden="true"></span><span id="sub"></span></span>
+          <label><input type="checkbox" id="gift"> <span data-t="countGift"></span></label>
+          <button class="link idle" id="reset" type="button" data-t="showAll"></button>
+        </div>
+        <details class="notes" id="notes" hidden><summary class="link" id="notes-title"></summary><ul id="notes-list"></ul></details>
+      </section>
+
+      <section class="matrix" id="matrix" data-t-label="matrixLabel"></section>
+
+      <section class="list">
+        <div class="tools">
+          <h2 id="count"></h2>
+          <select class="pick" id="bulk" data-t-label="bulkLabel" hidden></select>
+          <input id="search" type="search" data-t-label="searchLabel">
+        </div>
+        <div id="items"></div>
+        <button class="btn more" id="more" type="button" data-t="showMore"></button>
+      </section>
+    </div>
+  </main>
+
+  <div class="tip" id="tip" role="tooltip" hidden></div>
+  <div role="status"><div class="note" id="note" hidden><span id="note-text"></span><button id="undo" type="button" data-t="undo"></button></div></div>
+</body>
+</html>
