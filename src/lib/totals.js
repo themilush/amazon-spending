@@ -19,7 +19,7 @@ export function split(cents, weights) {
 export const isDigital = (id) => id.startsWith('D');
 
 /** Turns orders into lines, one per item, that add up to the actual spending. */
-export function toLines(orders, overrides = {}, { includeGift = true } = {}) {
+export function toLines(orders, overrides = {}, { includeGift = true, lang = 'it' } = {}) {
   const lines = [];
   for (const order of orders) {
     if (order.cancelled || isDigital(order.id)) continue;
@@ -41,7 +41,7 @@ export function toLines(orders, overrides = {}, { includeGift = true } = {}) {
     }
     // Rounded proportional shares: never above the gross amount of the line.
     items.forEach((item, i) => {
-      const { category, manual } = categoryOf(item, overrides);
+      const { category, manual } = categoryOf(item, overrides, lang);
       lines.push({
         orderId: order.id, date: order.date, year: order.date ? Number(order.date.slice(0, 4)) : null,
         asin: item.asin, title: item.title || t('untitled'), qty: item.qty, key: productKey(item), known,
@@ -86,7 +86,9 @@ export function byYear(lines) {
 /** Things that can make the total inaccurate, to be shown rather than hidden. */
 export function quality(orders) {
   const physical = orders.filter((o) => !o.cancelled && !isDigital(o.id));
+  const unknown = physical.filter((o) => o.unknown?.length);
   return {
+    unknownRows: { orders: unknown.length, labels: [...new Set(unknown.flatMap((o) => o.unknown))] },
     pendingDetail: physical.filter((o) => !o.detail).length,
     unavailable: physical.filter((o) => o.detail === 'unavailable').length,
     missingTotal: physical.filter((o) => o.totalCents === null).length,

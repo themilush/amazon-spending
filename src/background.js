@@ -1,23 +1,25 @@
-// Order scan. It uses an ordinary amazon.it tab, and so the session that is already
+// Order scan. It uses an ordinary Amazon tab, and so the session that is already
 // open: pages are loaded one at a time, with a pause in between, and read by
 // src/parser.js. It runs in the service worker, so it goes on even if the summary
 // page is closed.
 import { t, tn } from './lib/i18n.js';
-import { getOrders, loadAll, mergeDetail, mergeListed, saveOrders } from './lib/store.js';
+import { MARKETS, siteOf } from './lib/markets.js';
+import { getOrders, load, loadAll, mergeDetail, mergeListed, save, saveOrders } from './lib/store.js';
 import { isDigital } from './lib/totals.js';
 
-const HOST = 'https://www.amazon.it';
 const PAGE_SIZE = 10;
 const RECENT_DAYS = 90; // A refund can still arrive within this period.
 const MAX_FAILED_DETAILS = 5;
 
 let running = false;
+let market = 'it'; // Country being scanned: one at a time.
 let stopRequested = false;
 
 class Stop extends Error {}
 class ScanError extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const host = () => `https://${MARKETS[market].host}`;
 const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
 
 chrome.action.onClicked.addListener(openDashboard);
@@ -34,10 +36,14 @@ async function openDashboard() {
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.type === 'start') {
-    if (!running) run(msg.mode);
+    if (!running && MARKETS[msg.market]) {
+      market = msg.market;
+      run(msg.mode);
+    }
     reply({ ok: true });
   } else if (msg.type === 'stop') {
     stopRequested = true;
+    if (!running && MARKETS[msg.market]) market = msg.market;
     if (!running) patchScan({ status: 'paused', message: t('scanPaused') });
     reply({ ok: true });
   } else if (msg.type === 'ping') {
@@ -46,9 +52,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 });
 
 async function patchScan(patch) {
-  const { scan = {} } = await chrome.storage.local.get('scan');
-  const next = { ...scan, ...patch };
-  await chrome.storage.local.set({ scan: next });
+  const next = { ...await load(market, 'scan'), ...patch };
+  await save(market, { scan: next });
   return next;
 }
 
@@ -58,7 +63,7 @@ async function run(mode) {
   stopRequested = false;
   const session = { tabId: null };
   try {
-    const { scan, settings, lastScan } = await loadAll();
+    const { scan, settings, lastScan } = await loadAll(market);
     session.delay = settings.delayMs ?? 1500;
     session.timeout = settings.timeoutMs ?? 30000;
     const resume = mode === 'resume' && scan.cursor;
@@ -67,7 +72,7 @@ async function run(mode) {
     const since = resume ? scan.since : mode === 'update' && lastScan
       ? Math.min(Number(daysAgo(RECENT_DAYS).slice(0, 4)), new Date(lastScan).getFullYear()) : null;
     const cursor = resume ? scan.cursor : { phase: 'list', years: null, yearIndex: 0, startIndex: 0 };
-    await chrome.storage.local.set({
+    await save(market, {
       scan: { status: 'running', since, mode: scanMode, cursor, message: t('scanOpening'), startedAt: Date.now() },
     });
 
@@ -78,7 +83,7 @@ async function run(mode) {
     }
     const failed = await scanDetails(session);
 
-    await chrome.storage.local.set({ lastScan: Date.now() });
+    await save(market, { lastScan: Date.now() });
     await patchScan({ status: 'done', cursor: null, message: failed ? tn('scanDoneMissing', failed) : t('scanDone') });
     if (session.tabId) await chrome.tabs.remove(session.tabId).catch(() => {});
   } catch (e) {
@@ -112,8 +117,8 @@ async function scanLists(session, cursor, sinceYear) {
       stats = { count: count ?? stats.count, read: stats.read + orders.length, digital: stats.digital + orders.filter((o) => isDigital(o.id)).length };
 
       const physical = orders.filter((o) => !isDigital(o.id));
-      const old = await getOrders(physical.map((o) => o.id));
-      await saveOrders(physical.map((o) => mergeListed(old[o.id], o)));
+      const old = await getOrders(market, physical.map((o) => o.id));
+      await saveOrders(market, physical.map((o) => mergeListed(old[o.id], o)));
 
       const more = orders.length > 0 && (hasNext || (stats.count !== null && cursor.startIndex + PAGE_SIZE < stats.count));
       if (!more) break;
@@ -121,8 +126,7 @@ async function scanLists(session, cursor, sinceYear) {
       cursor.stats = stats;
       await patchScan({ cursor });
     }
-    const { years = {} } = await chrome.storage.local.get('years');
-    await chrome.storage.local.set({ years: { ...years, [year]: { ...stats, at: Date.now() } } });
+    await save(market, { years: { ...await load(market, 'years'), [year]: { ...stats, at: Date.now() } } });
     cursor.stats = null;
     await patchScan({ cursor: { ...cursor, yearIndex: cursor.yearIndex + 1, startIndex: 0 } });
   }
@@ -130,29 +134,29 @@ async function scanLists(session, cursor, sinceYear) {
 
 /** Queues the orders to reread: all of them, or only those that can still be refunded. */
 async function requeue(mode) {
-  const { orders } = await loadAll();
+  const { orders } = await loadAll(market);
   const limit = daysAgo(RECENT_DAYS);
   const again = orders.filter((o) => o.detail && (mode === 'full' || o.detail === 'unavailable' || (o.date || '') >= limit));
-  if (again.length) await saveOrders(again.map((o) => ({ ...o, detail: null })));
+  if (again.length) await saveOrders(market, again.map((o) => ({ ...o, detail: null })));
 }
 
 async function scanDetails(session) {
-  const { orders } = await loadAll();
+  const { orders } = await loadAll(market);
   const queue = orders.filter((o) => !o.detail && !o.cancelled).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   let failed = 0;
   let inARow = [];
   for (let i = 0; i < queue.length; i++) {
     const order = queue[i];
     await patchScan({ progress: { done: i, total: queue.length } });
-    const url = `${HOST}/your-orders/order-details?orderID=${order.id}`;
+    const url = `${host()}/your-orders/order-details?orderID=${order.id}`;
     const page = await readPage(session, url, 'detail', t('scanDetails', i + 1, queue.length));
     // An order read halfway (total but no items) is still useful for refunds.
     const usable = page.state === 'ready' || page.data?.hasRows;
-    await saveOrders([usable ? mergeDetail(order, page.data) : { ...order, detail: 'unavailable', detailAt: Date.now() }]);
+    await saveOrders(market, [usable ? mergeDetail(order, page.data) : { ...order, detail: 'unavailable', detailAt: Date.now() }]);
     failed += usable ? 0 : 1;
     inARow = usable ? [] : [...inARow, order];
     if (inARow.length >= MAX_FAILED_DETAILS) {
-      await saveOrders(inARow); // They stay queued: Resume reads them again.
+      await saveOrders(market, inARow); // They stay queued: Resume reads them again.
       throw new ScanError(t('errorDetails', MAX_FAILED_DETAILS));
     }
   }
@@ -160,7 +164,7 @@ async function scanDetails(session) {
   return failed;
 }
 
-const listUrl = (year, startIndex) => `${HOST}/your-orders/orders?timeFilter=year-${year}&startIndex=${startIndex}`;
+const listUrl = (year, startIndex) => `${host()}/your-orders/orders?timeFilter=year-${year}&startIndex=${startIndex}`;
 
 /** Opens an address in the working tab and waits until the page can be read. */
 async function readPage(session, url, kind, message) {
@@ -206,6 +210,10 @@ async function waitReadable(session, kind, url) {
     await sleep(300);
     const page = await probe(session, kind);
     if (!page) continue;
+    if (page.state === 'language') {
+      const name = new Intl.DisplayNames([t('locale')], { type: 'language' }).of(page.lang.slice(0, 2));
+      throw new ScanError(t('errorLanguage', siteOf(market), name));
+    }
     if (page.state === 'login' || page.state === 'captcha') {
       // Sign-in and security checks are always completed by the person, in the Amazon tab.
       if (!asked) {

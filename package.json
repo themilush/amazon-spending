@@ -1,11 +1,11 @@
 {
   "name": "amazon-spending",
-  "description": "Chrome extension that shows what you have spent on amazon.it, by year and by category",
+  "description": "Chrome extension that shows what you have spent on Amazon, by year and by category",
   "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/parser.test.js tests/lib.test.js tests/i18n.test.js"
+    "test": "node --test tests/parser.test.js tests/lib.test.js tests/i18n.test.js tests/markets.test.js"
   },
   "devDependencies": {
     "jsdom": "^26.0.0"

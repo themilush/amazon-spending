@@ -19,7 +19,8 @@ test('both languages have the same texts and the same placeholders', () => {
 test('every text used exists and every text that exists is used', async () => {
   setLanguage('en');
   const { CATEGORIES } = await import('../src/lib/categories.js');
-  const used = new Set(CATEGORIES.map((c) => `cat_${c}`));
+  const { MARKETS } = await import('../src/lib/markets.js');
+  const used = new Set([...CATEGORIES.map((c) => `cat_${c}`), ...Object.keys(MARKETS).map((m) => `market_${m}`)]);
   const code = ['src/background.js', 'src/lib/totals.js', 'src/lib/csv.js', 'src/lib/categories.js', 'dashboard/app.js'].map(read).join('\n');
   for (const [, key] of code.matchAll(/\btn\('(\w+)'/g)) { used.add(`${key}_one`); used.add(`${key}_other`); }
   for (const [, args] of code.matchAll(/\bt\(([^()]*)/g)) for (const [, key] of args.matchAll(/'([a-z]\w+)'/gi)) used.add(key);

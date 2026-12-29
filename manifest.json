@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
   "name": "__MSG_appName__",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "__MSG_appDescription__",
   "default_locale": "en",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "unlimitedStorage", "scripting"],
   "host_permissions": ["https://www.amazon.it/*"],
+  "optional_host_permissions": [
+    "https://www.amazon.de/*",
+    "https://www.amazon.es/*",
+    "https://www.amazon.fr/*",
+    "https://www.amazon.co.uk/*",
+    "https://www.amazon.com/*"
+  ],
   "content_security_policy": {
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
   },

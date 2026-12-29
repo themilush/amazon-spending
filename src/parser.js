@@ -3,19 +3,57 @@
 (() => {
   if (globalThis.AmzParser) return;
 
-  const MONTHS = {
-    gennaio: 1, febbraio: 2, marzo: 3, aprile: 4, maggio: 5, giugno: 6,
-    luglio: 7, agosto: 8, settembre: 9, ottobre: 10, novembre: 11, dicembre: 12,
-    january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
-    july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
-  };
+  // Every Amazon site can be shown in several languages, so all of them are always known.
+  // Written without accents: see plain().
+  const LANGUAGES = ['it', 'en', 'de', 'es', 'fr'];
+  const MONTHS = {};
+  for (const names of [
+    'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre',
+    'january february march april may june july august september october november december',
+    'januar februar marz april mai juni juli august september oktober november dezember',
+    'janner', // Austria
+    'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre',
+    'janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre',
+  ]) names.split(' ').forEach((name, i) => { MONTHS[name] = i + 1; });
+  const US_DATE = new RegExp(`(${Object.keys(MONTHS).join('|')})\\s+(\\d{1,2}),?\\s+(\\d{4})`);
   const ORDER_ID = /(?:^|[^A-Z0-9-])([A-Z0-9]{3}-\d{7}-\d{7})(?![\d-])/;
-  const MONEY = /[-−–]?\s*(?:€|EUR)\s*[-−–]?\s*\d[\d.,]*|[-−–]?\s*\d[\d.,]*\s*(?:€|EUR)/i;
-  const CANCELLED = /annullat|cancellat|cancell?ed/i;
-  const RETURNED = /\b(?:reso|resi|restituit\w*|rimbors\w*|refund\w*|returned)\b/i;
+  const SYMBOLS = { EUR: '€|EUR', GBP: '£|GBP', USD: 'US\\$|USD\\s*\\$?|\\$' };
+  const CANCELLED = /annullat|cancellat|cancell?ed|storniert|annulliert|cancelad|\bannulee?s?\b/i;
+  const RETURNED = new RegExp(`\\b(?:${[
+    'reso|resi|restituit\\w*|rimbors\\w*', 'refund\\w*|returned|return (?:complete|received|started)',
+    'rucksendung|zuruckgesendet|zuruckgegeben|(?:ruck)?erstatt\\w*', 'devuelt\\w*|devolucion|reembols\\w*', 'retour|retourn\\w*|rembours\\w*',
+  ].join('|')})\\b`, 'i');
+
+  // Rows of an order's summary, in all languages. The order of the checks matters.
+  const ROW = {
+    refund: /rimbors|refund|erstatt|reembols|rembours/,
+    gift: /buon[oi] regalo|carta regalo|gift card|geschenk(?:gutschein|karte)|(?:cheque|tarjeta)s?(?: de)? regalo|(?:cheque|carte|bon)s?[- ]cadeau/,
+    total: /totale|total|summe|gesamtbetrag|endbetrag/,
+    partial: /sub-?total|parziale|esclus|before|prima dell|zwischensumme|ohne|antes de|no incluid|\bsin\b|sous-total|\bhors\b|\bht\b|\bavant\b/,
+    grand: /grand total|totale (?:ordine|complessivo|generale|finale)|importo totale|total for this order|order total|gesamtsumme|gesamtbetrag|endbetrag|bestellsumme|importe total|total (?:general|del pedido|de este pedido)|montant total|total de la commande/,
+    other: new RegExp(['articol|item|artikel|producto|article', 'spedizion|consegna|imballag|shipping|postage|delivery|packing|handling|versand|verpackung|liefer|envio|gastos|livraison|expedition|emballage',
+      '\\biva\\b|i\\.v\\.a|\\bvat\\b|\\btax|impost|mwst|\\bust\\b|steuer|impuesto|\\btva\\b|taxe|import fee|raee', 'scont|promo|risparm|coupon|discount|saving|points|rabatt|aktion|ersparnis|sparabo|punkte|descuento|ahorr|cupon|puntos|reduction|remise|economi',
+      'confezione regalo|gift wrap|geschenkverpackung|papel de regalo|emballage cadeau'].join('|')),
+  };
+
+  let money;
+  let spacedThousands = false;
+
+  /** Adapts to the site (currency) and to the language of the page. */
+  function configure(url = '', lang = '') {
+    const site = /amazon\.(co\.uk|com)(?:[/:]|$)/.exec(url)?.[1];
+    const symbol = `(?:${SYMBOLS[site === 'co.uk' ? 'GBP' : site === 'com' ? 'USD' : 'EUR']})`;
+    // French separates thousands with a space: 1 234,56 €.
+    spacedThousands = lang.startsWith('fr');
+    const digits = spacedThousands ? '(?:(?<!\\d)\\d{1,3}(?: \\d{3})+(?:,\\d{1,2})?|\\d[\\d.,]*)' : '\\d[\\d.,]*';
+    money = new RegExp(`[-−–]?\\s*${symbol}\\s*[-−–]?\\s*${digits}|[-−–]?\\s*${digits}\\s*${symbol}`, 'i');
+  }
+  configure();
   const PRODUCT_LINK = 'a[href*="/dp/"], a[href*="/gp/product/"]';
 
   const clean = (s) => (s || '').replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/\s+/g, ' ').trim();
+  /** Lower case without accents, to compare words in every language. */
+  const plain = (s) => clean(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const text = (el) => {
     if (!el) return '';
     const copy = el.cloneNode(true);
@@ -25,7 +63,7 @@
 
   /** First amount in the text, in signed cents; null if there is none. */
   function parseMoney(str) {
-    const match = clean(str).match(MONEY);
+    const match = clean(str).match(money);
     if (!match) return null;
     const negative = /[-−–]/.test(match[0]);
     const digits = match[0].replace(/[^\d.,]/g, '').replace(/[.,]+$/, '');
@@ -37,9 +75,13 @@
 
   /** First date in the text as YYYY-MM-DD. */
   function parseDate(str) {
-    const m = clean(str).toLowerCase().match(/(\d{1,2})(?:°|º)?\s+([a-z]+)\s+(\d{4})/);
-    if (!m || !MONTHS[m[2]]) return null;
-    return `${m[3]}-${String(MONTHS[m[2]]).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    const s = plain(str);
+    const iso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${d.padStart(2, '0')}`;
+    // 7 settembre 2026, 7. September 2026, 7 de septiembre de 2026, 1er mars 2026
+    for (const [, d, m, y] of s.matchAll(/(\d{1,2})(?:°|º|\.|er)?\s+(?:de\s+)?([a-z]+)\s+(?:de\s+)?(\d{4})/g)) if (MONTHS[m]) return iso(y, MONTHS[m], d);
+    // September 7, 2026. The label before it may have no space: "Order placedSeptember 7, 2026".
+    const us = s.match(US_DATE);
+    return us && iso(us[3], MONTHS[us[1]], us[2]);
   }
 
   function asinOf(href) {
@@ -88,8 +130,8 @@
       id,
       date: parseDate(headerText),
       totalCents: parseMoney(headerText),
-      cancelled: states.length > 0 && states.every((s) => CANCELLED.test(s)),
-      returnHint: states.some((s) => RETURNED.test(s)),
+      cancelled: states.length > 0 && states.every((s) => CANCELLED.test(plain(s))),
+      returnHint: states.some((s) => RETURNED.test(plain(s))),
       items: listItems(card),
       moreItems: !!card.querySelector('.and-more-message-box'),
     };
@@ -99,7 +141,7 @@
     const outer = [...doc.querySelectorAll('.order-card, .order')].filter((c) => !c.parentElement?.closest('.order-card, .order'));
     const orders = outer.map(parseCard).filter(Boolean);
     const countText = text(doc.querySelector('.num-orders')) || text(doc.querySelector('.time-filter__label b'));
-    const count = countText.match(/[\d.,]+/);
+    const count = (spacedThousands ? countText.replace(/(\d) (?=\d{3}\b)/g, '$1') : countText).match(/[\d.,]+/);
     const next = doc.querySelector('.a-pagination li.a-last');
     return {
       orders,
@@ -115,7 +157,7 @@
 
   function parseSummary(doc) {
     const root = doc.querySelector('[data-component="chargeSummary"]') || doc.querySelector('#od-subtotals, [data-component="orderSubtotals"]');
-    const summary = { totalCents: null, giftCents: 0, refundCents: 0, hasRows: false };
+    const summary = { totalCents: null, giftCents: 0, refundCents: 0, hasRows: false, unknown: [] };
     if (!root) return summary;
     let rows = [...root.querySelectorAll('.od-line-item-row')];
     if (!rows.length) rows = [...root.querySelectorAll('.a-row')].filter((r) => !r.querySelector('.a-row'));
@@ -126,16 +168,19 @@
       const cents = parseMoney(full);
       if (cents === null) continue;
       summary.hasRows = true;
-      const label = full.toLowerCase();
-      if (/rimbors|refund/.test(label)) {
+      const label = plain(full);
+      if (ROW.refund.test(label)) {
         // If there is a refund total row, that one counts, not the sum.
         const value = Math.abs(cents);
-        summary.refundCents = /total/.test(label) ? value : Math.max(summary.refundCents, value);
-      } else if (/buon[oi] regalo|gift card/.test(label)) {
+        summary.refundCents = /total|summe|gesamt/.test(label) ? value : Math.max(summary.refundCents, value);
+      } else if (ROW.gift.test(label)) {
         summary.giftCents += Math.abs(cents);
-      } else if (/totale|total/.test(label) && !/sub-?total|parziale|esclus|before|prima dell/.test(label)) {
+      } else if ((ROW.total.test(label) || ROW.grand.test(label)) && !ROW.partial.test(label)) {
         last = cents;
-        if (/grand total|totale (?:ordine|complessivo|generale|finale)|importo totale|total for this order/.test(label)) grand = cents;
+        if (ROW.grand.test(label)) grand = cents;
+      } else if (cents !== 0 && !ROW.partial.test(label) && !ROW.other.test(label)) {
+        // It could be a refund or a gift card under another name: better to say so.
+        summary.unknown.push(clean(full.replace(money, '')).replace(/\s*:$/, ''));
       }
     }
     summary.totalCents = grand ?? last;
@@ -164,7 +209,7 @@
       const qty = parseInt(text(cell.querySelector('.od-item-view-qty, .item-view-qty, .product-image__qty')), 10) || 1;
       // A cancelled item must not receive a share of the spending.
       const status = [...(cell.closest('.a-box')?.querySelectorAll('.od-status-message') || [])].map(text).find(Boolean) || '';
-      if (CANCELLED.test(status)) continue;
+      if (CANCELLED.test(plain(status))) continue;
       const key = `${asin || title}|${unitCents}`;
       const known = items.get(key);
       if (known) known.qty += qty;
@@ -181,16 +226,20 @@
     return {
       ...summary,
       items,
-      cancelled: states.some((s) => CANCELLED.test(s)) && items.length === 0 && paid === 0,
-      returnHint: states.some((s) => RETURNED.test(s)),
+      cancelled: states.some((s) => CANCELLED.test(plain(s))) && items.length === 0 && paid === 0,
+      returnHint: states.some((s) => RETURNED.test(plain(s))),
     };
   }
 
   /** State of the page open in the tab, polled by the scan. */
   function readPage(doc, kind, url) {
+    const lang = (doc.documentElement.lang || '').toLowerCase();
+    configure(url, lang);
     if (/\/ap\/(?:signin|cvf|mfa|challenge)/.test(url) || doc.querySelector('form[name="signIn"], #ap_email, #ap_password')) return { state: 'login' };
     if (doc.querySelector('form[action*="validateCaptcha"], #captchacharacters, #aa-challenge-whole-page-iframe')) return { state: 'captcha' };
     const complete = doc.readyState === 'complete';
+    // In another language words such as "refund" would be missed without anyone noticing.
+    if (complete && lang && !LANGUAGES.includes(lang.slice(0, 2))) return { state: 'language', lang };
     const encrypted = !!doc.querySelector('.csd-encrypted-sensitive');
     if (kind === 'list') {
       const data = parseList(doc);
@@ -202,5 +251,5 @@
     return { state: ready ? 'ready' : 'waiting', complete, encrypted, data };
   }
 
-  globalThis.AmzParser = { parseMoney, parseDate, asinOf, parseList, parseDetail, readPage };
+  globalThis.AmzParser = { configure, parseMoney, parseDate, asinOf, parseList, parseDetail, readPage };
 })();

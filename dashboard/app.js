@@ -1,7 +1,8 @@
 import { CATEGORIES, FALLBACK } from '../src/lib/categories.js';
 import { linesCsv, yearsCsv } from '../src/lib/csv.js';
 import { categoryLabel, t, tn } from '../src/lib/i18n.js';
-import { loadAll } from '../src/lib/store.js';
+import { MARKETS, siteOf } from '../src/lib/markets.js';
+import { loadAll, localName } from '../src/lib/store.js';
 import { byYear, quality, summarize, toLines } from '../src/lib/totals.js';
 
 const $ = (id) => document.getElementById(id);
@@ -9,12 +10,12 @@ const PAGE = 60;
 const STALE_MS = 90_000;
 const LOCALE = t('locale');
 
-const eur = new Intl.NumberFormat(LOCALE, { style: 'currency', currency: 'EUR', useGrouping: 'always' });
+const currencies = Object.fromEntries(Object.values(MARKETS).map(({ currency }) => [currency, new Intl.NumberFormat(LOCALE, { style: 'currency', currency, currencyDisplay: 'narrowSymbol', useGrouping: 'always' })]));
 const num = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0, useGrouping: 'always' });
 const pct = new Intl.NumberFormat(LOCALE, { style: 'percent', maximumFractionDigits: 1 });
 const monthYear = new Intl.DateTimeFormat(LOCALE, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayMonth = new Intl.DateTimeFormat(LOCALE, { day: 'numeric', month: 'short', timeZone: 'UTC' });
-const money = (c) => eur.format(c / 100);
+const money = (c) => currencies[MARKETS[data.market].currency].format(c / 100);
 const round = (c) => num.format(Math.round(c / 100));
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
 
@@ -29,6 +30,7 @@ let data = null;
 let lines = [];
 let years = [];
 let stopping = false;
+let refused = false;
 const view = { year: null, cat: null, search: '', shown: PAGE };
 
 /** Creates an element; text always goes through text nodes, never through HTML. */
@@ -52,8 +54,9 @@ async function refresh() {
 
 /** Recalculates everything from the data in memory and redraws. */
 function recompute() {
+  $('market').value = data.market;
   $('gift').checked = data.settings.includeGift !== false;
-  lines = toLines(data.orders, data.overrides, { includeGift: $('gift').checked });
+  lines = toLines(data.orders, data.overrides, { includeGift: $('gift').checked, lang: MARKETS[data.market].lang });
   years = byYear(lines);
   if (view.year !== null && !years.some((y) => y.year === view.year)) view.year = null;
   renderStatus();
@@ -85,6 +88,7 @@ function renderStatus() {
     s.setAttribute('aria-hidden', String(s.dataset.is !== act.dataset.mode));
   }
   act.disabled = stopping;
+  $('market').disabled = active; // One country is read at a time.
   act.hidden = !any && !active;
   for (const m of document.querySelectorAll('.menu')) m.hidden = !any;
 
@@ -95,7 +99,7 @@ function renderStatus() {
   if (scan.progress?.total) { $('progress').max = scan.progress.total; $('progress').value = scan.progress.done; }
 
   // The box appears only when the person has to do something.
-  const alarm = silent ? t('interrupted')
+  const alarm = refused ? t('needPermission', siteOf(data.market)) : silent ? t('interrupted')
     : ['waiting', 'error'].includes(scan.status) ? scan.message : '';
   $('alarm').hidden = !alarm;
   if ($('alarm').textContent !== alarm) $('alarm').textContent = alarm;
@@ -103,7 +107,7 @@ function renderStatus() {
   $('content').hidden = !any;
   $('empty').hidden = any;
   $('empty-title').textContent = t(active ? 'readingTitle' : 'emptyTitle');
-  $('empty-text').textContent = t(active ? 'readingText' : 'emptyText');
+  $('empty-text').textContent = active ? t('readingText') : t('emptyText', siteOf(data.market));
   $('begin').hidden = active;
   $('begin').textContent = t(resume ? 'resume' : 'begin');
 
@@ -149,12 +153,16 @@ function renderLead() {
   $('reset').classList.toggle('idle', view.year === null && view.cat === null);
 }
 
-const orderUrl = (id) => `https://www.amazon.it/your-orders/order-details?orderID=${encodeURIComponent(id)}`;
+const orderUrl = (id) => `https://${MARKETS[data.market].host}/your-orders/order-details?orderID=${encodeURIComponent(id)}`;
 const orderLink = (id, label = id) => el('a', { href: orderUrl(id), target: '_blank', rel: 'noreferrer' }, label);
 
 function renderNotes() {
   const q = quality(data.orders);
   const notes = [];
+  if (!MARKETS[data.market].verified) {
+    notes.push([t('noteExperimental', siteOf(data.market))]);
+    if (q.unknownRows.orders) notes.push([tn('noteUnknownRows', q.unknownRows.orders, q.unknownRows.labels.slice(0, 8).join(', '))]);
+  }
   if (q.pendingDetail) notes.push([tn('notePending', q.pendingDetail)]);
   if (q.unavailable) notes.push([tn('noteUnavailable', q.unavailable)]);
   if (q.missingTotal) notes.push([tn('noteMissingTotal', q.missingTotal)]);
@@ -396,7 +404,27 @@ for (const type of ['pointerleave', 'focusout']) $('note').addEventListener(type
 
 // ---------- Commands
 
-const send = (msg) => chrome.runtime.sendMessage(msg);
+const send = (msg) => chrome.runtime.sendMessage({ ...msg, market: data.market });
+
+/** Asks Chrome for access to the chosen site only, the first time it is needed. */
+async function start(mode) {
+  const site = { origins: [`https://${MARKETS[data.market].host}/*`] };
+  refused = !(await chrome.permissions.contains(site) || await chrome.permissions.request(site));
+  renderStatus();
+  if (!refused) send({ type: 'start', mode });
+}
+
+$('market').append(...Object.entries(MARKETS).map(([id, m]) => el('option', { value: id }, m.verified ? t(`market_${id}`) : t('experimental', t(`market_${id}`)))));
+$('market').onchange = async (e) => {
+  Object.assign(view, { year: null, cat: null, search: '', shown: PAGE });
+  $('search').value = '';
+  hideNote();
+  grid = null;
+  refused = false;
+  data.settings = { ...data.settings, market: e.target.value };
+  await chrome.storage.local.set({ settings: data.settings });
+  await refresh();
+};
 const closeMenus = (except) => { for (const m of document.querySelectorAll('.menu[open]')) if (m !== except) m.open = false; };
 const today = () => new Date().toLocaleDateString('sv-SE');
 
@@ -408,12 +436,12 @@ function download(name, content) {
 }
 
 $('act').onclick = () => {
-  if ($('act').dataset.mode === 'stop') { stopping = true; send({ type: 'stop' }); renderStatus(); } else send({ type: 'start', mode: $('act').dataset.mode });
+  if ($('act').dataset.mode === 'stop') { stopping = true; send({ type: 'stop' }); renderStatus(); } else start($('act').dataset.mode);
 };
-$('begin').onclick = () => send({ type: 'start', mode: data.scan.cursor ? 'resume' : 'update' });
+$('begin').onclick = () => start(data.scan.cursor ? 'resume' : 'update');
 $('rescan').onclick = () => {
   closeMenus();
-  if (confirm(t('confirmRescan'))) send({ type: 'start', mode: 'full' });
+  if (confirm(t('confirmRescan', siteOf(data.market)))) start('full');
 };
 $('wipe').onclick = async () => {
   closeMenus();
@@ -422,8 +450,8 @@ $('wipe').onclick = async () => {
   grid = null;
   await chrome.storage.local.clear();
 };
-$('csv-lines').onclick = () => download(`${t('fileLines')}-${today()}.csv`, linesCsv(lines));
-$('csv-years').onclick = () => download(`${t('fileYears')}-${today()}.csv`, yearsCsv(years, summarize(lines)));
+$('csv-lines').onclick = () => download(`${t('fileLines')}-${data.market}-${today()}.csv`, linesCsv(lines));
+$('csv-years').onclick = () => download(`${t('fileYears')}-${data.market}-${today()}.csv`, yearsCsv(years, summarize(lines)));
 $('search').oninput = (e) => { view.search = e.target.value; view.shown = PAGE; renderItems(); };
 $('more').onclick = () => { view.shown += PAGE; renderItems(); };
 $('reset').onclick = () => { select(view.year, view.cat); $('gift').focus({ preventScroll: true }); };
@@ -441,8 +469,10 @@ document.addEventListener('keydown', (e) => {
 // ---------- Updates from the scan
 
 let timer = null;
-chrome.storage.onChanged.addListener((changes) => {
+chrome.storage.onChanged.addListener((all) => {
   if (!data) return;
+  // Only what concerns the country on screen.
+  const changes = Object.fromEntries(Object.entries(all).map(([k, v]) => [localName(data.market, k), v]).filter(([k]) => k));
   const same = (k) => JSON.stringify(changes[k].newValue ?? {}) === JSON.stringify(data[k] ?? {});
   // Changes made by this page are already on screen.
   const keys = Object.keys(changes).filter((k) => !(['overrides', 'settings'].includes(k) && same(k)));
